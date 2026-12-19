@@ -2,11 +2,12 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Data.SqlClient;
+using Microsoft.AspNetCore.Authorization;
 using CooperativeManagementSystem.API.Data;
 using CooperativeManagementSystem.API.Models;
 using CooperativeManagementSystem.API.DTOs;
 using CooperativeManagementSystem.API.Interfaces;
-using Microsoft.AspNetCore.Authorization;
+
 namespace CooperativeManagementSystem.API.Controllers
 {
     [Authorize(Policy = "RepaymentManagement")]
@@ -47,9 +48,7 @@ namespace CooperativeManagementSystem.API.Controllers
                 .AnyAsync(l => l.Id == loanId);
 
             if (!loanExists)
-            {
                 return NotFound("Loan not found.");
-            }
 
             var repayments = await _context.LoanRepayments
                 .Where(r => r.LoanId == loanId)
@@ -61,43 +60,34 @@ namespace CooperativeManagementSystem.API.Controllers
 
         // POST: api/LoanRepayments
         [HttpPost]
+        [ProducesResponseType(StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status400BadRequest)]
+        [ProducesResponseType(StatusCodes.Status404NotFound)]
+        [ProducesResponseType(StatusCodes.Status409Conflict)]
         public async Task<IActionResult> CreateRepayment(
-            CreateLoanRepaymentDto repaymentDto)
+            [FromBody] CreateLoanRepaymentDto repaymentDto,
+            [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey)
         {
-            // STEP 1: Read the idempotency key from the request header
-            string idempotencyKey =
-                Request.Headers["Idempotency-Key"].ToString().Trim();
+            // STEP 1: Validate idempotency key
+            idempotencyKey = idempotencyKey?.Trim();
 
             if (string.IsNullOrWhiteSpace(idempotencyKey))
-            {
                 return BadRequest(
                     "The Idempotency-Key request header is required.");
-            }
 
             if (idempotencyKey.Length > 450)
-            {
                 return BadRequest(
                     "The Idempotency-Key cannot exceed 450 characters.");
-            }
 
-            // STEP 2: Display the actual API database connection
-            var connection = _context.Database.GetDbConnection();
-
-            Console.WriteLine($"API SQL Server: {connection.DataSource}");
-            Console.WriteLine($"API Database: {connection.Database}");
-
-            // STEP 3: Check whether this request was already processed
-            var existingResult =
-                await FindExistingRepaymentAsync(
-                    idempotencyKey,
-                    repaymentDto);
+            // STEP 2: Check whether this request was already processed
+            var existingResult = await FindExistingRepaymentAsync(
+                idempotencyKey,
+                repaymentDto);
 
             if (existingResult != null)
-            {
                 return existingResult;
-            }
 
-            // STEP 4: Start database transaction
+            // STEP 3: Start database transaction
             await using var transaction =
                 await _context.Database.BeginTransactionAsync();
 
@@ -105,67 +95,55 @@ namespace CooperativeManagementSystem.API.Controllers
 
             try
             {
-                // STEP 5: Retrieve loan and previous repayments
+                // STEP 4: Retrieve loan and previous repayments
                 var loan = await _context.Loans
                     .Include(l => l.Repayments)
                     .FirstOrDefaultAsync(
                         l => l.Id == repaymentDto.LoanId);
 
                 if (loan == null)
-                {
                     return NotFound("Loan not found.");
-                }
 
-                // STEP 6: Ensure loan is approved
+                // STEP 5: Ensure loan is approved
                 if (loan.Status != "Approved")
-                {
                     return BadRequest(
                         "Repayment can only be made on approved loans.");
-                }
 
-                // STEP 7: Validate payment amount
+                // STEP 6: Validate payment amount
                 if (repaymentDto.AmountPaid <= 0)
-                {
                     return BadRequest(
                         "Payment must be greater than zero.");
-                }
 
-                // STEP 8: Calculate total amount due
+                // STEP 7: Calculate total amount due
                 decimal totalAmountDue =
                     _loanCalculationService.CalculateTotalAmountDue(
                         loan.LoanAmount,
                         loan.InterestRate,
                         loan.RepaymentPeriodMonths);
 
-                // STEP 9: Calculate previous repayments
+                // STEP 8: Calculate previous repayments
                 decimal totalPaid =
                     loan.Repayments.Sum(r => r.AmountPaid);
 
-                // STEP 10: Calculate outstanding balance
+                // STEP 9: Calculate outstanding balance
                 decimal outstandingBalance =
                     _loanCalculationService.CalculateOutstandingBalance(
                         totalAmountDue,
                         totalPaid);
 
                 if (outstandingBalance <= 0)
-                {
                     return BadRequest(
                         "This loan has already been fully repaid.");
-                }
 
-                // Preserve the financial position before the new repayment
                 decimal previousTotalPaid = totalPaid;
-
                 decimal previousOutstandingBalance = outstandingBalance;
 
-                // STEP 11: Prevent overpayment
+                // STEP 10: Prevent overpayment
                 if (repaymentDto.AmountPaid > outstandingBalance)
-                {
                     return BadRequest(
                         $"Payment exceeds outstanding balance of {outstandingBalance:N2}.");
-                }
 
-                // STEP 12: Create repayment record
+                // STEP 11: Create repayment record
                 repayment = new LoanRepayment
                 {
                     LoanId = loan.Id,
@@ -177,30 +155,28 @@ namespace CooperativeManagementSystem.API.Controllers
 
                 await _context.LoanRepayments.AddAsync(repayment);
 
-                // STEP 13: Update repayment totals
+                // STEP 12: Update repayment totals
                 totalPaid += repayment.AmountPaid;
 
-                // STEP 14: Recalculate outstanding balance
+                // STEP 13: Recalculate outstanding balance
                 outstandingBalance =
                     _loanCalculationService.CalculateOutstandingBalance(
                         totalAmountDue,
                         totalPaid);
 
-                // STEP 15: Complete loan if fully repaid
+                // STEP 14: Complete loan if fully repaid
                 if (outstandingBalance <= 0)
-                {
                     loan.Status = "Completed";
-                }
 
-                // STEP 16: Force loan update to check RowVersion
+                // STEP 15: Force loan update to check RowVersion
                 _context.Entry(loan)
                     .Property(l => l.Status)
                     .IsModified = true;
 
-                // STEP 17: Save repayment and loan together
+                // STEP 16: Save repayment and loan together
                 await _context.SaveChangesAsync();
 
-                // STEP 18: Record repayment in the audit log
+                // STEP 17: Record repayment in audit log
                 await _auditService.LogAsync(
                     action: "LoanRepaymentRecorded",
                     entityName: "LoanRepayment",
@@ -210,10 +186,10 @@ namespace CooperativeManagementSystem.API.Controllers
                     performedBy: User.Identity?.Name ?? "System"
                 );
 
-                // STEP 19: Commit transaction
+                // STEP 18: Commit transaction
                 await transaction.CommitAsync();
 
-                // STEP 20: Return response
+                // STEP 19: Return response
                 return Ok(new
                 {
                     Message = "Repayment recorded successfully.",
@@ -237,14 +213,11 @@ namespace CooperativeManagementSystem.API.Controllers
             {
                 await transaction.RollbackAsync();
 
-                // Remove the failed repayment from EF Core tracking
+                // Remove failed repayment from EF Core tracking
                 if (repayment != null)
-                {
-                    _context.Entry(repayment).State =
-                        EntityState.Detached;
-                }
+                    _context.Entry(repayment).State = EntityState.Detached;
 
-                // SQL Server error 2601 or 2627 means a duplicate key
+                // SQL Server errors 2601 and 2627 indicate duplicate keys
                 if (exception.GetBaseException() is SqlException sqlException
                     && (sqlException.Number == 2601 ||
                         sqlException.Number == 2627))
@@ -255,16 +228,14 @@ namespace CooperativeManagementSystem.API.Controllers
                             repaymentDto);
 
                     if (duplicateResult != null)
-                    {
                         return duplicateResult;
-                    }
                 }
 
                 throw;
             }
         }
 
-        // Checks whether an idempotency key already belongs to a repayment
+        // Check whether an idempotency key already belongs to a repayment
         private async Task<IActionResult?> FindExistingRepaymentAsync(
             string idempotencyKey,
             CreateLoanRepaymentDto repaymentDto)
@@ -275,11 +246,9 @@ namespace CooperativeManagementSystem.API.Controllers
                     r => r.IdempotencyKey == idempotencyKey);
 
             if (existingRepayment == null)
-            {
                 return null;
-            }
 
-            // A key must not be reused for a different payment
+            // Prevent using the same key for a different payment
             if (existingRepayment.LoanId != repaymentDto.LoanId ||
                 existingRepayment.AmountPaid != repaymentDto.AmountPaid)
             {
@@ -287,7 +256,7 @@ namespace CooperativeManagementSystem.API.Controllers
                     "This Idempotency-Key has already been used for a different payment.");
             }
 
-            // Return the original repayment instead of creating another
+            // Return the original repayment
             return Ok(new
             {
                 Message = "This payment request has already been processed.",

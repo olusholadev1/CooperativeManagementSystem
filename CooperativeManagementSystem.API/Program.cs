@@ -1,5 +1,6 @@
 
 using System.Text;
+using System.Security.Claims;
 using CooperativeManagementSystem.API.Authorization;
 using CooperativeManagementSystem.API.Data;
 using CooperativeManagementSystem.API.Interfaces;
@@ -10,7 +11,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
-using System.Security.Claims;
+
 var builder = WebApplication.CreateBuilder(args);
 
 // Register application services
@@ -70,44 +71,35 @@ builder.Services.AddAuthentication(
             };
     });
 
-// Register authorization
+// Register authorization handler
+builder.Services.AddScoped<IAuthorizationHandler, LoanApprovalHandler>();
 
 // Register authorization policies
-builder.Services.AddScoped<IAuthorizationHandler, LoanApprovalHandler>();
 builder.Services.AddAuthorization(options =>
 {
-    // Members and administrators can access member operations
     options.AddPolicy("MemberAccess", policy =>
         policy.RequireRole("Member", "Admin"));
 
-    // Loan officers and administrators can manage loans
     options.AddPolicy("LoanManagement", policy =>
         policy.RequireRole("LoanOfficer", "Admin"));
 
-    // Accountants and administrators can manage repayments
     options.AddPolicy("RepaymentManagement", policy =>
         policy.RequireRole("Accountant", "Admin"));
 
-    // Only administrators can access administrative operations
     options.AddPolicy("Administration", policy =>
         policy.RequireRole("Admin"));
-    // Custom loan approval authorization
+
     options.AddPolicy("LoanApproval", policy =>
     {
         policy.Requirements.Add(new LoanApprovalRequirement());
     });
 });
 
-
-
-
-
-// Configure Swagger
+// Configure Swagger and JWT authentication
 builder.Services.AddEndpointsApiExplorer();
 
 builder.Services.AddSwaggerGen(options =>
 {
-    // Register JWT Bearer authentication
     options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
     {
         Name = "Authorization",
@@ -117,7 +109,6 @@ builder.Services.AddSwaggerGen(options =>
         Description = "Enter your JWT token."
     });
 
-    // Apply the authentication requirement
     options.AddSecurityRequirement(document =>
         new OpenApiSecurityRequirement
         {
@@ -132,7 +123,6 @@ builder.Services.AddDbContext<ApplicationDbContext>(options =>
 
 // Build application
 var app = builder.Build();
-
 
 // TEMPORARY DATABASE CONNECTION TEST
 using (var scope = app.Services.CreateScope())

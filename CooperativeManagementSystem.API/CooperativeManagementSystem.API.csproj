@@ -23,6 +23,7 @@
 
   <ItemGroup>
     <Folder Include="Repositories\" />
+    <Folder Include="Swagger\" />
   </ItemGroup>
 
 </Project>
