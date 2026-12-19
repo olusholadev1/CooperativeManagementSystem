@@ -1,14 +1,16 @@
 
 using System.Text;
+using CooperativeManagementSystem.API.Authorization;
 using CooperativeManagementSystem.API.Data;
 using CooperativeManagementSystem.API.Interfaces;
 using CooperativeManagementSystem.API.Middleware;
 using CooperativeManagementSystem.API.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
-
+using System.Security.Claims;
 var builder = WebApplication.CreateBuilder(args);
 
 // Register application services
@@ -57,6 +59,7 @@ builder.Services.AddAuthentication(
                 ValidAudience = audience,
 
                 ValidateLifetime = true,
+                RoleClaimType = ClaimTypes.Role,
 
                 ValidateIssuerSigningKey = true,
 
@@ -70,6 +73,7 @@ builder.Services.AddAuthentication(
 // Register authorization
 
 // Register authorization policies
+builder.Services.AddScoped<IAuthorizationHandler, LoanApprovalHandler>();
 builder.Services.AddAuthorization(options =>
 {
     // Members and administrators can access member operations
@@ -87,7 +91,13 @@ builder.Services.AddAuthorization(options =>
     // Only administrators can access administrative operations
     options.AddPolicy("Administration", policy =>
         policy.RequireRole("Admin"));
+    // Custom loan approval authorization
+    options.AddPolicy("LoanApproval", policy =>
+    {
+        policy.Requirements.Add(new LoanApprovalRequirement());
+    });
 });
+
 
 
 
@@ -122,6 +132,7 @@ builder.Services.AddDbContext<ApplicationDbContext>(options =>
 
 // Build application
 var app = builder.Build();
+
 
 // TEMPORARY DATABASE CONNECTION TEST
 using (var scope = app.Services.CreateScope())

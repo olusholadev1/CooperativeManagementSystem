@@ -1,5 +1,4 @@
-﻿
-using Microsoft.AspNetCore.Mvc;
+﻿using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using CooperativeManagementSystem.API.Data;
@@ -199,6 +198,7 @@ namespace CooperativeManagementSystem.API.Controllers
         }
 
         // PATCH: api/Loans/1/approve
+        [Authorize(Policy = "LoanApproval")]
         [HttpPatch("{id:int}/approve")]
         public async Task<IActionResult> ApproveLoan(int id)
         {
