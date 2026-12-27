@@ -1,5 +1,6 @@
 ﻿
 using Microsoft.AspNetCore.Mvc;
+using System.Text.Json;
 
 namespace CooperativeManagementSystem.API.Middleware
 {
@@ -26,7 +27,8 @@ namespace CooperativeManagementSystem.API.Middleware
             {
                 _logger.LogError(
                     ex,
-                    "An unexpected error occurred while processing the request.");
+                    "An unexpected error occurred. TraceId: {TraceId}",
+                    context.TraceIdentifier);
 
                 if (context.Response.HasStarted)
                 {
@@ -38,12 +40,14 @@ namespace CooperativeManagementSystem.API.Middleware
                 context.Response.StatusCode =
                     StatusCodes.Status500InternalServerError;
 
-                context.Response.ContentType = "application/problem+json";
+                context.Response.ContentType =
+                    "application/problem+json";
 
                 var problemDetails = new ProblemDetails
                 {
-                    Status = StatusCodes.Status500InternalServerError,
+                    Type = "https://httpstatuses.com/500",
                     Title = "Internal Server Error",
+                    Status = StatusCodes.Status500InternalServerError,
                     Detail = "An unexpected error occurred. Please try again later.",
                     Instance = context.Request.Path
                 };
@@ -51,13 +55,15 @@ namespace CooperativeManagementSystem.API.Middleware
                 problemDetails.Extensions["traceId"] =
                     context.TraceIdentifier;
 
-                await System.Text.Json.JsonSerializer.SerializeAsync(
-    context.Response.Body,
-    problemDetails,
-    new System.Text.Json.JsonSerializerOptions
-    {
-        PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase
-    });
+                await JsonSerializer.SerializeAsync(
+                    context.Response.Body,
+                    problemDetails,
+                    new JsonSerializerOptions
+                    {
+                        PropertyNamingPolicy =
+                            JsonNamingPolicy.CamelCase
+                    },
+                    context.RequestAborted);
             }
         }
     }

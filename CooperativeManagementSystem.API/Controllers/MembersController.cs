@@ -1,4 +1,6 @@
 ﻿
+using System.Security.Claims;
+using CooperativeManagementSystem.API.Authorization;
 using CooperativeManagementSystem.API.Data;
 using CooperativeManagementSystem.API.DTOs;
 using CooperativeManagementSystem.API.Models;
@@ -14,17 +16,49 @@ namespace CooperativeManagementSystem.API.Controllers
     public class MembersController : ControllerBase
     {
         private readonly ApplicationDbContext _context;
+        private readonly IAuthorizationService _authorizationService;
 
-        public MembersController(ApplicationDbContext context)
+        public MembersController(
+            ApplicationDbContext context,
+            IAuthorizationService authorizationService)
         {
             _context = context;
+            _authorizationService = authorizationService;
         }
 
         // GET: api/Members
+        // Admin sees all members; Member sees only their own record.
         [HttpGet]
         public async Task<IActionResult> GetAllMembers()
         {
-            var members = await _context.Members
+            var isAdmin = User.IsInRole("Admin");
+
+            var userId = User.FindFirstValue(
+                ClaimTypes.NameIdentifier);
+
+            if (!int.TryParse(userId, out var authenticatedUserId))
+            {
+                return Unauthorized();
+            }
+
+            var query = _context.Members.AsQueryable();
+
+            if (!isAdmin)
+            {
+                var memberId = await _context.Users
+                    .Where(u => u.Id == authenticatedUserId)
+                    .Select(u => u.MemberId)
+                    .FirstOrDefaultAsync();
+
+                if (!memberId.HasValue)
+                {
+                    return Forbid();
+                }
+
+                query = query.Where(m => m.Id == memberId.Value);
+            }
+
+            var members = await query
                 .Select(m => new MemberResponseDto
                 {
                     Id = m.Id,
@@ -40,8 +74,11 @@ namespace CooperativeManagementSystem.API.Controllers
         }
 
         // POST: api/Members
+        // Only Admin can create members.
         [HttpPost]
-        public async Task<IActionResult> CreateMember(CreateMemberDto memberDto)
+        [Authorize(Roles = "Admin")]
+        public async Task<IActionResult> CreateMember(
+            CreateMemberDto memberDto)
         {
             var member = new Member
             {
@@ -73,21 +110,12 @@ namespace CooperativeManagementSystem.API.Controllers
         }
 
         // GET: api/Members/1
+        // Member can access own record; Admin can access any record.
         [HttpGet("{id}")]
         public async Task<IActionResult> GetMemberById(int id)
         {
             var member = await _context.Members
-                .Where(m => m.Id == id)
-                .Select(m => new MemberResponseDto
-                {
-                    Id = m.Id,
-                    FirstName = m.FirstName,
-                    LastName = m.LastName,
-                    Email = m.Email,
-                    PhoneNumber = m.PhoneNumber,
-                    DateJoined = m.DateJoined
-                })
-                .FirstOrDefaultAsync();
+                .FirstOrDefaultAsync(m => m.Id == id);
 
             if (member == null)
             {
@@ -99,15 +127,39 @@ namespace CooperativeManagementSystem.API.Controllers
                 });
             }
 
-            return Ok(member);
+            var authorizationResult =
+                await _authorizationService.AuthorizeAsync(
+                    User,
+                    member,
+                    new SameMemberRequirement());
+
+            if (!authorizationResult.Succeeded)
+            {
+                return Forbid();
+            }
+
+            var response = new MemberResponseDto
+            {
+                Id = member.Id,
+                FirstName = member.FirstName,
+                LastName = member.LastName,
+                Email = member.Email,
+                PhoneNumber = member.PhoneNumber,
+                DateJoined = member.DateJoined
+            };
+
+            return Ok(response);
         }
 
         // PUT: api/Members/1
+        // Member can update own record; Admin can update any record.
         [HttpPut("{id}")]
         public async Task<IActionResult> UpdateMember(
-            int id, CreateMemberDto memberDto)
+            int id,
+            CreateMemberDto memberDto)
         {
-            var existingMember = await _context.Members.FindAsync(id);
+            var existingMember = await _context.Members
+                .FirstOrDefaultAsync(m => m.Id == id);
 
             if (existingMember == null)
             {
@@ -117,6 +169,17 @@ namespace CooperativeManagementSystem.API.Controllers
                     Title = "Member Not Found",
                     Detail = $"No member was found with ID {id}."
                 });
+            }
+
+            var authorizationResult =
+                await _authorizationService.AuthorizeAsync(
+                    User,
+                    existingMember,
+                    new SameMemberRequirement());
+
+            if (!authorizationResult.Succeeded)
+            {
+                return Forbid();
             }
 
             existingMember.FirstName = memberDto.FirstName;
@@ -140,15 +203,21 @@ namespace CooperativeManagementSystem.API.Controllers
         }
 
         // DELETE: api/Members/1
+        // Only Admin can delete members.
         [HttpDelete("{id}")]
+        [Authorize(Roles = "Admin")]
         public async Task<IActionResult> DeleteMember(int id)
         {
             var member = await _context.Members.FindAsync(id);
 
             if (member == null)
             {
-                throw new KeyNotFoundException(
-                    $"No member was found with ID {id}.");
+                return NotFound(new ProblemDetails
+                {
+                    Status = StatusCodes.Status404NotFound,
+                    Title = "Member Not Found",
+                    Detail = $"No member was found with ID {id}."
+                });
             }
 
             _context.Members.Remove(member);
@@ -161,6 +230,7 @@ namespace CooperativeManagementSystem.API.Controllers
         // TEMPORARY EXCEPTION HANDLING TEST
         // GET: api/Members/test-exception
         [HttpGet("test-exception")]
+        [Authorize(Roles = "Admin")]
         public IActionResult TestException()
         {
             throw new Exception("This is a test exception.");

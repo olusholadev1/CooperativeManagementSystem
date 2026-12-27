@@ -1,30 +1,39 @@
-﻿using Microsoft.AspNetCore.Mvc;
+﻿
+using System.Security.Claims;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using CooperativeManagementSystem.API.Data;
 using CooperativeManagementSystem.API.Models;
 using CooperativeManagementSystem.API.DTOs;
 using CooperativeManagementSystem.API.Interfaces;
+using CooperativeManagementSystem.API.Authorization;
 
 namespace CooperativeManagementSystem.API.Controllers
 {
-    [Authorize(Policy = "LoanManagement")]
+    [Authorize]
     [ApiController]
     [Route("api/[controller]")]
     public class LoansController : ControllerBase
     {
         private readonly ApplicationDbContext _context;
         private readonly IAuditService _auditService;
-
+        private readonly IAuthorizationService _authorizationService;
+        private readonly ILogger<LoansController> _logger;
         public LoansController(
-            ApplicationDbContext context,
-            IAuditService auditService)
+    ApplicationDbContext context,
+    IAuditService auditService,
+    IAuthorizationService authorizationService,
+    ILogger<LoansController> logger)
         {
             _context = context;
             _auditService = auditService;
+            _authorizationService = authorizationService;
+            _logger = logger;
         }
 
         // GET: api/Loans
+        [Authorize(Policy = "LoanManagement")]
         [HttpGet]
         public async Task<ActionResult<IEnumerable<LoanResponseDto>>> GetAllLoans()
         {
@@ -47,6 +56,7 @@ namespace CooperativeManagementSystem.API.Controllers
         }
 
         // GET: api/Loans/status/Pending
+        [Authorize(Policy = "LoanManagement")]
         [HttpGet("status/{status}")]
         public async Task<ActionResult<IEnumerable<Loan>>> GetLoansByStatus(string status)
         {
@@ -71,26 +81,39 @@ namespace CooperativeManagementSystem.API.Controllers
         {
             var loan = await _context.Loans
                 .AsNoTracking()
-                .Where(l => l.Id == id)
-                .Select(l => new LoanResponseDto
-                {
-                    Id = l.Id,
-                    MemberId = l.MemberId,
-                    MemberName = l.Member.FirstName + " " + l.Member.LastName,
-                    LoanAmount = l.LoanAmount,
-                    InterestRate = l.InterestRate,
-                    RepaymentPeriodMonths = l.RepaymentPeriodMonths,
-                    ApplicationDate = l.ApplicationDate,
-                    Status = l.Status
-                })
-                .FirstOrDefaultAsync();
+                .Include(l => l.Member)
+                .FirstOrDefaultAsync(l => l.Id == id);
 
             if (loan == null)
             {
                 return NotFound("Loan not found.");
             }
 
-            return Ok(loan);
+            var authorizationResult =
+                await _authorizationService.AuthorizeAsync(
+                    User,
+                    loan,
+                    new SameLoanRequirement());
+
+            if (!authorizationResult.Succeeded)
+            {
+                return Forbid();
+            }
+
+            var response = new LoanResponseDto
+            {
+                Id = loan.Id,
+                MemberId = loan.MemberId,
+                MemberName = loan.Member.FirstName + " " + loan.Member.LastName,
+                LoanAmount = loan.LoanAmount,
+                InterestRate = loan.InterestRate,
+                RepaymentPeriodMonths = loan.RepaymentPeriodMonths,
+                ApplicationDate = loan.ApplicationDate,
+                Status = loan.Status,
+                RowVersion = loan.RowVersion
+            };
+
+            return Ok(response);
         }
 
         // GET: api/Loans/1/statement
@@ -106,6 +129,17 @@ namespace CooperativeManagementSystem.API.Controllers
             if (loan == null)
             {
                 return NotFound("Loan not found.");
+            }
+
+            var authorizationResult =
+                await _authorizationService.AuthorizeAsync(
+                    User,
+                    loan,
+                    new SameLoanRequirement());
+
+            if (!authorizationResult.Succeeded)
+            {
+                return Forbid();
             }
 
             decimal totalAmountDue = loan.LoanAmount +
@@ -145,6 +179,37 @@ namespace CooperativeManagementSystem.API.Controllers
         [HttpPost]
         public async Task<ActionResult<Loan>> CreateLoan(CreateLoanDto createLoanDto)
         {
+            bool isMember = User.IsInRole("Member");
+            bool isLoanOfficer = User.IsInRole("LoanOfficer");
+            bool isAdmin = User.IsInRole("Admin");
+
+            if (!isMember && !isLoanOfficer && !isAdmin)
+            {
+                return Forbid();
+            }
+
+            if (isMember)
+            {
+                var userId = User.FindFirstValue(
+                    ClaimTypes.NameIdentifier);
+
+                if (!int.TryParse(userId, out var authenticatedUserId))
+                {
+                    return Forbid();
+                }
+
+                var memberId = await _context.Users
+                    .Where(u => u.Id == authenticatedUserId)
+                    .Select(u => u.MemberId)
+                    .FirstOrDefaultAsync();
+
+                if (!memberId.HasValue ||
+                    memberId.Value != createLoanDto.MemberId)
+                {
+                    return Forbid();
+                }
+            }
+
             var memberExists = await _context.Members
                 .AnyAsync(m => m.Id == createLoanDto.MemberId);
 
@@ -172,9 +237,12 @@ namespace CooperativeManagementSystem.API.Controllers
             );
         }
 
+
         // PUT: api/Loans/1
         [HttpPut("{id:int}")]
-        public async Task<IActionResult> UpdateLoan(int id, UpdateLoanDto updateLoanDto)
+        public async Task<IActionResult> UpdateLoan(
+            int id,
+            UpdateLoanDto updateLoanDto)
         {
             var loan = await _context.Loans.FindAsync(id);
 
@@ -183,19 +251,48 @@ namespace CooperativeManagementSystem.API.Controllers
                 return NotFound("Loan not found.");
             }
 
+            var authorizationResult =
+                await _authorizationService.AuthorizeAsync(
+                    User,
+                    loan,
+                    new SameLoanRequirement());
+
+            if (!authorizationResult.Succeeded)
+            {
+                return Forbid();
+            }
+
             if (loan.Status != "Pending")
             {
                 return BadRequest("Only pending loans can be updated.");
             }
 
+            if (updateLoanDto.RowVersion == null ||
+                !loan.RowVersion.SequenceEqual(updateLoanDto.RowVersion))
+            {
+                return Conflict("This loan has been modified by another user. Retrieve the latest version and try again.");
+            }
+
+            _context.Entry(loan)
+                .Property(l => l.RowVersion)
+                .OriginalValue = updateLoanDto.RowVersion;
+
             loan.LoanAmount = updateLoanDto.LoanAmount;
             loan.InterestRate = updateLoanDto.InterestRate;
             loan.RepaymentPeriodMonths = updateLoanDto.RepaymentPeriodMonths;
 
-            await _context.SaveChangesAsync();
+            try
+            {
+                await _context.SaveChangesAsync();
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return Conflict("This loan has been modified by another user. Retrieve the latest version and try again.");
+            }
 
             return NoContent();
         }
+
 
         // PATCH: api/Loans/1/approve
         [Authorize(Policy = "LoanApproval")]
@@ -231,6 +328,11 @@ namespace CooperativeManagementSystem.API.Controllers
             );
 
             await transaction.CommitAsync();
+            _logger.LogInformation(
+    "Loan {LoanId} approved by {ApprovedBy} for amount {Amount}",
+    loan.Id,
+    User.Identity?.Name ?? "System",
+    loan.LoanAmount);
 
             return Ok(new
             {
@@ -241,6 +343,7 @@ namespace CooperativeManagementSystem.API.Controllers
         }
 
         // PATCH: api/Loans/1/reject
+        [Authorize(Policy = "LoanManagement")]
         [HttpPatch("{id:int}/reject")]
         public async Task<IActionResult> RejectLoan(int id)
         {

@@ -1,4 +1,5 @@
-﻿namespace CooperativeManagementSystem.API.DTOs
+﻿
+namespace CooperativeManagementSystem.API.DTOs
 {
     public class LoanResponseDto
     {
@@ -17,5 +18,7 @@
         public DateTime ApplicationDate { get; set; }
 
         public string Status { get; set; } = string.Empty;
+
+        public byte[] RowVersion { get; set; } = null!;
     }
 }

@@ -1,4 +1,4 @@
-
+using Serilog;
 using System.Text;
 using System.Security.Claims;
 using CooperativeManagementSystem.API.Authorization;
@@ -13,6 +13,16 @@ using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
 
 var builder = WebApplication.CreateBuilder(args);
+Log.Logger = new LoggerConfiguration()
+    .MinimumLevel.Information()
+    .WriteTo.Console()
+    .WriteTo.File(
+        "Logs/log-.txt",
+        rollingInterval: RollingInterval.Day,
+        retainedFileCountLimit: 30)
+    .CreateLogger();
+
+builder.Host.UseSerilog();
 
 // Register application services
 builder.Services.AddControllers();
@@ -71,8 +81,11 @@ builder.Services.AddAuthentication(
             };
     });
 
-// Register authorization handler
+
+// Register authorization handlers
 builder.Services.AddScoped<IAuthorizationHandler, LoanApprovalHandler>();
+builder.Services.AddScoped<IAuthorizationHandler, SameMemberHandler>();
+builder.Services.AddScoped<IAuthorizationHandler, SameLoanHandler>();
 
 // Register authorization policies
 builder.Services.AddAuthorization(options =>
@@ -94,6 +107,7 @@ builder.Services.AddAuthorization(options =>
         policy.Requirements.Add(new LoanApprovalRequirement());
     });
 });
+
 
 // Configure Swagger and JWT authentication
 builder.Services.AddEndpointsApiExplorer();
@@ -123,6 +137,7 @@ builder.Services.AddDbContext<ApplicationDbContext>(options =>
 
 // Build application
 var app = builder.Build();
+
 
 // TEMPORARY DATABASE CONNECTION TEST
 using (var scope = app.Services.CreateScope())
@@ -164,3 +179,4 @@ app.UseAuthorization();
 app.MapControllers();
 
 app.Run();
+

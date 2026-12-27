@@ -18,17 +18,19 @@ namespace CooperativeManagementSystem.API.Controllers
         private readonly ApplicationDbContext _context;
         private readonly ILoanCalculationService _loanCalculationService;
         private readonly IAuditService _auditService;
+        private readonly ILogger<LoanRepaymentsController> _logger;
 
         public LoanRepaymentsController(
-            ApplicationDbContext context,
-            ILoanCalculationService loanCalculationService,
-            IAuditService auditService)
+    ApplicationDbContext context,
+    ILoanCalculationService loanCalculationService,
+    IAuditService auditService,
+    ILogger<LoanRepaymentsController> logger)
         {
             _context = context;
             _loanCalculationService = loanCalculationService;
             _auditService = auditService;
+            _logger = logger;
         }
-
         // GET: api/LoanRepayments
         [HttpGet]
         public async Task<IActionResult> GetAllRepayments()
@@ -188,6 +190,12 @@ namespace CooperativeManagementSystem.API.Controllers
 
                 // STEP 18: Commit transaction
                 await transaction.CommitAsync();
+                _logger.LogInformation(
+    "Repayment {RepaymentId} recorded for Loan {LoanId}. Amount: {AmountPaid}. ProcessedBy: {ProcessedBy}",
+    repayment.Id,
+    loan.Id,
+    repayment.AmountPaid,
+    User.Identity?.Name ?? "System");
 
                 // STEP 19: Return response
                 return Ok(new
@@ -205,6 +213,11 @@ namespace CooperativeManagementSystem.API.Controllers
             catch (DbUpdateConcurrencyException)
             {
                 await transaction.RollbackAsync();
+
+                _logger.LogWarning(
+                    "Repayment concurrency conflict for Loan {LoanId}. ProcessedBy: {ProcessedBy}",
+                    repaymentDto.LoanId,
+                    User.Identity?.Name ?? "System");
 
                 return Conflict(
                     "This loan was modified by another request. Please retrieve the latest loan balance and try again.");
@@ -230,7 +243,11 @@ namespace CooperativeManagementSystem.API.Controllers
                     if (duplicateResult != null)
                         return duplicateResult;
                 }
-
+                _logger.LogError(
+    exception,
+    "Database error while processing repayment for Loan {LoanId}. ProcessedBy: {ProcessedBy}",
+    repaymentDto.LoanId,
+    User.Identity?.Name ?? "System");
                 throw;
             }
         }

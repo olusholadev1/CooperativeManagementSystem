@@ -51,9 +51,7 @@ namespace CooperativeManagementSystem.API.Services
             user.PasswordHash =
                 _passwordService.HashPassword(user, dto.Password);
 
-            // TEMPORARY DIAGNOSTIC
-            Console.WriteLine($"DTO MemberId: {dto.MemberId}");
-            Console.WriteLine($"User MemberId: {user.MemberId}");
+            
 
             // Save user
             _context.Users.Add(user);
@@ -92,6 +90,7 @@ namespace CooperativeManagementSystem.API.Services
                 _passwordService.VerifyPassword(
                     user,
                     dto.Password);
+           
 
             if (!isPasswordValid)
             {

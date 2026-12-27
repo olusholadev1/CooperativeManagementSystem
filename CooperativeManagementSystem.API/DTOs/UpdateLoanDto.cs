@@ -13,5 +13,6 @@ namespace CooperativeManagementSystem.API.DTOs
 
         [Range(1, 120)]
         public int RepaymentPeriodMonths { get; set; }
+        public byte[] RowVersion { get; set; } = null!;
     }
 }
